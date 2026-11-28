@@ -1,0 +1,367 @@
+# ==============================================================================
+# PIPELINE DEVSECOPS REAL — 01 INSEGUS MICROSERVICE (GitHub Actions)
+# Arquivo: .github/workflows/devsecops-pipeline.yml
+# ==============================================================================
+# COMO LER ESTE ARQUIVO (Dica de estudo):
+#   - `on:`   define QUANDO o pipeline dispara automaticamente.
+#   - `env:`  define variáveis globais (NUNCA coloque senhas aqui!).
+#   - `jobs:` define as 7 etapas (9 jobs) que o GitHub Actions executa.
+#   - `needs:` define a ordem: um job só começa depois que os `needs` terminam.
+#   - `upload-artifact` / `download-artifact`: passam os relatórios de um job
+#     para o próximo (porque cada job roda numa máquina Linux limpa diferente!).
+# ==============================================================================
+
+name: "DevSecOps CI/CD — 01 INSEGUS Microservice (Node.js)"
+
+# DISPARADORES AUTOMÁTICOS:
+#   - Todo `git push` nas branches main, develop ou fix/* (ex.: branch de correção)
+#   - Todo `pull_request` aberto contra main
+#   - `workflow_dispatch`: permite rodar manualmente pelo botão "Run workflow" no GitHub
+on:
+  push:
+    branches: ["main", "develop", "fix/*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      zap_mode:
+        description: "Modo OWASP ZAP (full = activo+pasivo, baseline = pasivo)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - baseline
+
+# Variáveis não-sensíveis compartilhadas entre os jobs
+env:
+  NODE_VERSION: "18.x"
+  PRODUCT_NAME: "INSEGUS Microservice"
+  ENGAGEMENT_NAME: "DevSecOps CI/CD Pipeline"
+
+jobs:
+  # ============================================================================
+  # ETAPA 1 — BUILD & TESTES UNITÁRIOS
+  # Objetivo: garantir que o código instala e passa nos 15 testes funcionais
+  # antes de gastar tempo executando os scanners de segurança.
+  # ============================================================================
+  build-and-test:
+    name: "1. Build & Tests"
+    runs-on: ubuntu-latest
+    steps:
+      # Baixa o código do repositório para dentro do runner
+      - uses: actions/checkout@v4
+
+      # Configura o Node.js 18 com cache do npm baseado em package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+          cache-dependency-path: app/package-lock.json
+
+      # Instala dependências sem compilar binários C++ (--ignore-scripts) e roda os 15 testes
+      - name: Instalar dependencias y ejecutar pruebas unitarias (15 tests)
+        working-directory: app
+        run: |
+          npm install --legacy-peer-deps --ignore-scripts
+          npm test
+
+  # ============================================================================
+  # ETAPA 2 (PARALELO) — ANÁLISE ESTÁTICA EM 3 CAMADAS: SAST, SCA e IaC
+  # Repare: os jobs 2a, 2b e 2c têm todos `needs: [build-and-test]`,
+  # logo rodam AO MESMO TEMPO em 3 runners separados (reduzindo muito o tempo!).
+  # ============================================================================
+
+  # 2a. SAST (Static Application Security Testing) — analisa código-fonte próprio
+  sast-semgrep:
+    name: "2a. SAST (Semgrep)"
+    needs: [build-and-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ejecutar Semgrep (rulesets oficiales p/javascript + p/owasp-top-ten + reglas propias)
+        run: |
+          mkdir -p evidencias/sast
+          # Executa o container oficial do Semgrep montando o repositório em /src.
+          # Usa p/javascript + p/owasp-top-ten (regras oficiais) + config/.semgrep.yml (regras próprias).
+          # Exporta JSON (para Gate/DefectDojo) e SARIF (padrão de mercado).
+          docker run --rm -v "$(pwd):/src" -w /src semgrep/semgrep \
+            semgrep scan --config p/javascript --config p/owasp-top-ten --config config/.semgrep.yml \
+            --json -o evidencias/sast/semgrep_report.json \
+            --sarif-output evidencias/sast/semgrep_report.sarif \
+            app/ || true
+      # Salva os relatórios como artefato do GitHub Actions para os próximos jobs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sast-semgrep-report
+          path: evidencias/sast/
+
+  # 2b. SCA (Software Composition Analysis) — analisa bibliotecas de terceiros (CVEs)
+  sca-trivy:
+    name: "2b. SCA (Trivy Deps)"
+    needs: [build-and-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p evidencias/sca
+      - name: Ejecutar Trivy SCA sobre package-lock.json
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          trivy-config: "config/trivy.yaml"
+          scan-type: "fs"                 # Escaneia o sistema de arquivos (package-lock.json)
+          scan-ref: "app"                 # Pasta onde está o código da aplicação
+          scanners: "vuln,secret"         # Busca CVEs em dependências + segredos no código
+          format: "json"
+          output: "evidencias/sca/trivy_sca_report.json"
+          severity: "CRITICAL,HIGH,MEDIUM,LOW"
+          exit-code: "0"                  # Não trava aqui; quem decide bloquear é o Quality Gate!
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sca-trivy-report
+          path: evidencias/sca/
+
+  # 2c. IaC (Infrastructure as Code) — audita Dockerfile e manifestos Kubernetes
+  iac-trivy:
+    name: "2c. IaC (Trivy Config)"
+    needs: [build-and-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p evidencias/iac
+      - name: Ejecutar Trivy IaC sobre Dockerfile y Kubernetes
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          trivy-config: "config/trivy.yaml"
+          scan-type: "config"             # Audita erros de configuração (CIS Docker / K8s)
+          scan-ref: "app"
+          format: "json"
+          output: "evidencias/iac/trivy_iac_report.json"
+          severity: "CRITICAL,HIGH,MEDIUM,LOW"
+          exit-code: "0"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iac-trivy-report
+          path: evidencias/iac/
+
+  # ============================================================================
+  # ETAPA 3 — QUALITY GATE A (MODO AVISO / ADVISORY)
+  # POR QUE NÃO BLOQUEIA AQUI?
+  #   Como a aplicação é vulnerável de propósito, se o Gate A bloqueasse agora,
+  #   o pipeline pararia aqui e a Etapa 4 (Staging + OWASP ZAP DAST) NUNCA rodaria!
+  #   `continue-on-error: true` + `--mode advisory` alerta no Summary e segue.
+  # ============================================================================
+  quality-gate-advisory:
+    name: "3. Gate A (Aviso)"
+    needs: [sast-semgrep, sca-trivy, iac-trivy]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sast-semgrep-report
+          path: evidencias/sast/
+      - uses: actions/download-artifact@v4
+        with:
+          name: sca-trivy-report
+          path: evidencias/sca/
+      - uses: actions/download-artifact@v4
+        with:
+          name: iac-trivy-report
+          path: evidencias/iac/
+      - name: Evaluar Quality Gate A (Modo Aviso)
+        run: |
+          python3 scripts/quality_gate.py \
+            --project "01-insegus-microservice" \
+            --mode advisory \
+            --policy config/quality_gate_policy.json \
+            --semgrep evidencias/sast/semgrep_report.json \
+            --trivy-sca evidencias/sca/trivy_sca_report.json \
+            --trivy-iac evidencias/iac/trivy_iac_report.json
+
+  # ============================================================================
+  # ETAPA 4 — STAGING & DAST REAL COM OWASP ZAP
+  # Objetivo: subir a aplicação REAL em Docker na porta 3000 e atacá-la por fora
+  # via HTTP usando o container oficial do OWASP ZAP (zero scripts simulados!).
+  # ============================================================================
+  dast-zap:
+    name: "4. Staging & DAST (OWASP ZAP)"
+    needs: [quality-gate-advisory]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Constrói a imagem Docker do app e espera /health responder "UP"
+      - name: Levantar microservicio en Staging (Docker Compose)
+        working-directory: app
+        run: |
+          docker compose up -d --build
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/health | grep -q "UP"; then
+              echo "[+] Microservicio disponible en http://127.0.0.1:3000"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+
+      # Executa o OWASP ZAP oficial gerando relatórios XML (para DefectDojo), JSON e HTML
+      - name: Ejecutar OWASP ZAP REAL (XML, JSON y HTML nativos)
+        run: |
+          mkdir -p evidencias/dast
+          cp config/zap-rules.tsv evidencias/dast/zap-rules.tsv
+          chmod -R 777 evidencias/dast
+          ZAP_SCRIPT="zap-full-scan.py"
+          if [ "${{ inputs.zap_mode }}" = "baseline" ]; then
+            ZAP_SCRIPT="zap-baseline.py"
+          fi
+          # --network host permite ao ZAP acessar http://127.0.0.1:3000 direto no runner Linux
+          docker run --rm --network host \
+            -v "$(pwd)/evidencias/dast:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable "$ZAP_SCRIPT" \
+            -t http://127.0.0.1:3000 \
+            -c zap-rules.tsv \
+            -x zap_report.xml \
+            -J zap_report.json \
+            -r zap_report.html || true
+
+      # Sempre desliga o container de staging no final (mesmo se algo der erro)
+      - name: Detener entorno de Staging
+        if: always()
+        working-directory: app
+        run: docker compose down
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dast-zap-report
+          path: evidencias/dast/
+
+  # ============================================================================
+  # ETAPA 5 — CENTRALIZAÇÃO REAL NO OWASP DEFECTDOJO (API REST v2)
+  # `if: always()` garante que os relatórios chegam ao DefectDojo mesmo se uma
+  # etapa anterior falhar. As credenciais vêm EXCLUSIVAMENTE de GitHub Secrets!
+  # ============================================================================
+  defectdojo-sync:
+    name: "5. DefectDojo (API v2)"
+    needs: [dast-zap]
+    runs-on: ubuntu-latest
+    if: always()
+    env:
+      DEFECTDOJO_URL: ${{ secrets.DEFECTDOJO_URL }}
+      DEFECTDOJO_API_KEY: ${{ secrets.DEFECTDOJO_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sast-semgrep-report
+          path: evidencias/sast/
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sca-trivy-report
+          path: evidencias/sca/
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: iac-trivy-report
+          path: evidencias/iac/
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: dast-zap-report
+          path: evidencias/dast/
+        continue-on-error: true
+
+      # 1) Importa os 4 relatórios reais via POST /api/v2/reimport-scan/
+      # 2) Executa triagem documentada do Falso Positivo de CORS
+      # 3) Exporta defectdojo_consolidated.json (hallazgos ativos pós-triagem) para o Gate B
+      - name: Importar informes reales, ejecutar triaje y exportar métricas
+        run: |
+          mkdir -p evidencias/defectdojo
+          python3 scripts/defectdojo_import.py --action import \
+            --product "$PRODUCT_NAME" --engagement "$ENGAGEMENT_NAME" \
+            --semgrep evidencias/sast/semgrep_report.json \
+            --trivy-sca evidencias/sca/trivy_sca_report.json \
+            --trivy-iac evidencias/iac/trivy_iac_report.json \
+            --zap evidencias/dast/zap_report.xml
+          python3 scripts/defectdojo_import.py --action triage \
+            --product "$PRODUCT_NAME" --engagement "$ENGAGEMENT_NAME" \
+            --fp-keyword "cors" \
+            --fp-reason "Microservicio interno Kubernetes ClusterIP con autenticación Bearer JWT sin cookies."
+          python3 scripts/defectdojo_import.py --action export \
+            --product "$PRODUCT_NAME" --engagement "$ENGAGEMENT_NAME" \
+            --output evidencias/defectdojo/defectdojo_consolidated.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: defectdojo-metrics
+          path: evidencias/defectdojo/
+
+  # ============================================================================
+  # ETAPA 6 — QUALITY GATE B (MODO BLOQUEANTE PRÉ-PRODUÇÃO)
+  # Regra formal: Críticas <= 0, Altas <= 0, Medias <= 10.
+  # Se DefectDojo exportou métricas pós-triagem, o Gate B usa `by_severity_active`
+  # (descontando Falsos Positivos e Mitigadas). Se violar o limite -> `exit 1`!
+  # ============================================================================
+  quality-gate-blocking:
+    name: "6. Gate B (Bloqueante)"
+    needs: [defectdojo-sync]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sast-semgrep-report
+          path: evidencias/sast/
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sca-trivy-report
+          path: evidencias/sca/
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: iac-trivy-report
+          path: evidencias/iac/
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: dast-zap-report
+          path: evidencias/dast/
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: defectdojo-metrics
+          path: evidencias/defectdojo/
+        continue-on-error: true
+
+      # Se retornar Exit Code 1, o GitHub Actions marca este job como FALHO (X vermelho)
+      # e CANCELA automaticamente a Etapa 7 (Deploy Producción)!
+      - name: Evaluar Quality Gate B (0 Críticas, 0 Altas, <=10 Medias)
+        run: |
+          python3 scripts/quality_gate.py \
+            --project "01-insegus-microservice" \
+            --mode blocking \
+            --policy config/quality_gate_policy.json \
+            --semgrep evidencias/sast/semgrep_report.json \
+            --trivy-sca evidencias/sca/trivy_sca_report.json \
+            --trivy-iac evidencias/iac/trivy_iac_report.json \
+            --zap evidencias/dast/zap_report.xml \
+            --defectdojo evidencias/defectdojo/defectdojo_consolidated.json
+
+  # ============================================================================
+  # ETAPA 7 — DEPLOY EM PRODUÇÃO (KUBERNETES)
+  # Condição de segurança: só roda na branch `main` E se o Gate B terminou OK (`success()`).
+  # Enquanto o app tiver vulnerabilidades críticas/altas, este job fica SKIPPED!
+  # ============================================================================
+  deploy-production:
+    name: "7. Deploy Producción (K8s)"
+    needs: [quality-gate-blocking]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && success()
+    steps:
+      - uses: actions/checkout@v4
+      - name: Autorizar despliegue en Kubernetes
+        run: |
+          echo "[OK] Quality Gate B superado. Desplegando app/kubernetes/ en producción."
