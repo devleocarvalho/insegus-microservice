@@ -1,7 +1,32 @@
+# Dependencias y caches (Node.js / Python)
 node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 __pycache__/
 *.pyc
+.venv/
+venv/
+
+# Bases de datos locales (SQLite)
+*.db
+*.sqlite
+*.sqlite3
+
+# Secretos y claves privadas (nunca subir al repositorio)
 .env
 .env.*
-evidencias/
-*.log
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+
+# Sistema operativo e IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Nota: evidencias/ y logs de ejecución CI/CD se mantienen habilitados para
+# poder versionar los resultados exigidos por la rúbrica del PAI-4.
