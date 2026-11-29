@@ -1,0 +1,34 @@
+{
+  "source": "defectdojo_api_v2",
+  "defectdojo_url": "https://ideal-space-waffle-v6rvjwq96g5wfxv9-8080.app.github.dev",
+  "product": {
+    "id": 1,
+    "name": "INSEGUS Microservice"
+  },
+  "engagement": {
+    "id": 1,
+    "name": "DevSecOps CI/CD Pipeline"
+  },
+  "exported_at": "2026-11-29T01:06:26Z",
+  "summary": {
+    "total_findings": 157,
+    "by_severity_total": {
+      "Critical": 3,
+      "High": 70,
+      "Medium": 53,
+      "Low": 25,
+      "Info": 6
+    },
+    "by_severity_active": {
+      "Critical": 0,
+      "High": 0,
+      "Medium": 2,
+      "Low": 0,
+      "Info": 3
+    },
+    "false_positives": 5,
+    "mitigated": 147,
+    "duplicates": 0
+  },
+  "findings_count": 157
+}
