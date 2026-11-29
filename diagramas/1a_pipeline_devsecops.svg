@@ -47,7 +47,7 @@
   <text x="198" y="170" class="box-desc">SQLi, eval(), secretos CWE-798, CORS (+ SARIF)</text>
 
   <rect x="188" y="188" width="298" height="62" rx="6" fill="#ffffff" stroke="#93c5fd"/>
-  <text x="198" y="207" class="box-title">2b. SCA: Trivy Dependencies (fs)</text>
+  <text x="198" y="207" class="box-title">2b. SCA: Trivy Deps (fs)</text>
   <rect x="352" y="194" width="126" height="17" rx="4" fill="#0284c7"/>
   <text x="415" y="206" text-anchor="middle" class="pill">trivy_sca_report.json</text>
   <text x="198" y="225" class="box-desc">CVEs en app/package-lock.json (vuln + secret)</text>
