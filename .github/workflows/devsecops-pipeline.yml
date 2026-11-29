@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: mkdir -p evidencias/sca
       - name: Ejecutar Trivy SCA sobre package-lock.json
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           trivy-config: "config/trivy.yaml"
           scan-type: "fs"                 # Escaneia o sistema de arquivos (package-lock.json)
@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: mkdir -p evidencias/iac
       - name: Ejecutar Trivy IaC sobre Dockerfile y Kubernetes
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           trivy-config: "config/trivy.yaml"
           scan-type: "config"             # Audita erros de configuração (CIS Docker / K8s)
