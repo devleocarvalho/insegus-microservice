@@ -1,30 +1,25 @@
 # ==============================================================================
-# INSEGUS Enterprise Dockerfile - Pipeline Testbed (IaC Misconfigurations)
+# INSEGUS Enterprise Dockerfile - Hardened Release (Branch fix/remediation)
 # Security Team 3 - PAI 4 DevSecOps
 # ==============================================================================
-FROM node:16-alpine
-
-# VULNERABILIDAD IaC #1: Ejecución como usuario root (falta directiva USER)
-# No se especifica un usuario no privilegiado (e.g. node / appuser)
+FROM node:20-alpine
 
 WORKDIR /app
 
-# Copia de artefactos sin exclusión adecuada
-COPY package*.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
 
-# Instalación sin compilación nativa de addons C++ (usa fallback JS en memoria)
-RUN npm install --legacy-peer-deps --ignore-scripts
+COPY --chown=node:node server.js ./
+COPY --chown=node:node public ./public
 
-COPY . .
-
-# VULNERABILIDAD IaC #2: Variables de entorno inseguras y puertos expuestos
-ENV NODE_ENV=development
+ENV NODE_ENV=production
 ENV PORT=3000
-ENV DEBUG=*
 
-# VULNERABILIDAD IaC #3: Falta directiva HEALTHCHECK y permisos excesivos en directorio
-RUN chmod -R 777 /app
+USER node
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3000/health || exit 1
 
 CMD ["node", "server.js"]

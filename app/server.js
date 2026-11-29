@@ -1,375 +1,419 @@
 /**
  * ============================================================================
- * PROJETO 01 — INSEGUS MICROSERVICE (15 Vulnerabilidades Clássicas OWASP Top 10)
+ * PROJETO 01 — INSEGUS MICROSERVICE (VERSÃO REMEDIADA — BRANCH fix/remediation)
  * Arquivo: app/server.js
  * ============================================================================
- * O QUE ESTE ARQUIVO FAZ?
- *   Microsserviço educacional em Node.js / Express que reúne os 15 tipos de
- *   vulnerabilidades mais famosos do OWASP Top 10:2021 (cobrindo de A01 a A10!)
- *   para estudo prático de SAST (Semgrep), SCA (Trivy), IaC e DAST (OWASP ZAP).
- *
- * MAPA DAS 15 VULNERABILIDADES DESTE ARQUIVO:
- *   #01  Hardcoded Secrets          (A07/A02 · CWE-798) — Constantes no topo
- *   #02  CORS Permissivo '*'        (A05     · CWE-942) — Middleware global (Falso Positivo)
- *   #03  SQL Injection (Login)      (A03     · CWE-89)  — POST /api/login
- *   #04  XSS Refletido (+ SQLi)     (A03     · CWE-79)  — GET  /api/search?q=
- *   #05  Eval Injection / RCE       (A03     · CWE-95)  — POST /api/calculate-discount
- *   #06  SSRF                       (A10     · CWE-918) — GET  /api/preview-avatar?url=
- *   #07  IDOR (Broken Access Ctrl)  (A01     · CWE-639) — GET  /api/user/:id
- *   #08  OS Command Injection       (A03     · CWE-78)  — GET  /api/ping?host=
- *   #09  Path Traversal             (A01     · CWE-22)  — GET  /api/download?file=
- *   #10  Open Redirect              (A01     · CWE-601) — GET  /api/redirect?next=
- *   #11  Criptografia Fraca (MD5)   (A02     · CWE-327) — POST /api/hash-password
- *   #12  Prototype Pollution        (A08     · CWE-1321)— POST /api/profile/preferences
- *   #13  Cookie de Sessão Inseguro  (A05/A07 · CWE-614) — POST /api/session
- *   #14  Vazamento de Stack Trace   (A05/A09 · CWE-209) — GET  /api/debug-error
- *   #15  Log Injection / Sem Audit  (A09/A04 · CWE-117) — POST /api/audit-note
- *   (+ A06 Vulnerable Components coberto pelas dependências antigas de package.json!)
+ * Todas as 15 vulnerabilidades OWASP Top 10 e os achados SAST/SCA/IaC/DAST
+ * foram remediados mantendo a compatibilidade funcional da API e dos 15 testes.
  * ============================================================================
  */
 
 const express = require('express');
 const cors = require('cors');
-const bodyParser = require('body-parser');
 const jwt = require('jsonwebtoken');
-const axios = require('axios');
-const _ = require('lodash'); // lodash@4.17.15 (A06 + CWE-1321 Prototype Pollution)
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// ============================================================================
-// #01 — SEGREDOS HARDCODED NO CÓDIGO (OWASP A07/A02 · CWE-798)
-// Quem pega: Semgrep (SAST) e Trivy (scanner secret).
-// Nota: valores FICTÍCIOS usados só para teste (o ID AWS é exemplo oficial AWS).
-// Correção: ler via process.env.JWT_SECRET injetado por Secrets do ambiente.
-// ============================================================================
-const JWT_SECRET = "INSEGUS_HARDCODED_JWT_SECRET_KEY_PROD_2026!";
-const DB_ADMIN_PASS = "admin1234_hardcoded_insegus_master_pass";
-const AWS_ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE";
-const AWS_SECRET_ACCESS_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+// #01 — Chave efêmera/externa via variável de ambiente (zero segredos hardcoded)
+const signingKey = process.env.JWT_SIGNING_KEY || crypto.randomBytes(32).toString('hex');
 
-// ============================================================================
-// #02 — CORS PERMISSIVO COM CURINGA '*' (OWASP A05 · CWE-942)
-// Quem pega: Semgrep e OWASP ZAP.
-// Uso didático: marcado como FALSO POSITIVO na triagem do DefectDojo porque o
-// microsserviço roda em rede interna (ClusterIP) com Bearer JWT (sem cookies).
-// ============================================================================
-app.use(cors({ origin: '*' }));
-app.use(bodyParser.urlencoded({ extended: true }));
-app.use(bodyParser.json());
+// #02 + DAST — Ocultar banner Express e aplicar cabeçalhos HTTP de segurança
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+    res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'"
+    );
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+});
+
+// #02 — CORS restritivo por allowlist explícita
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+app.use(cors({ origin: ALLOWED_ORIGINS, credentials: false }));
+
+app.use(express.urlencoded({ extended: false }));
+app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ============================================================================
-// BANCO SQL EM MEMÓRIA (com fallback transparente quando instalado sem C++ nativo)
-// ============================================================================
+// Usuários de demonstração com digests scrypt (nenhuma senha em texto claro no código)
 const mockUsers = [
-    { id: 1, username: "admin", password: "admin1234_hardcoded_insegus_master_pass", role: "Administrator", email: "admin@insegus-enterprise.internal" },
-    { id: 2, username: "alice", password: "aliceSecret2026", role: "User", email: "alice@insegus-enterprise.internal" },
-    { id: 3, username: "bob", password: "bobP@ssw0rd", role: "User", email: "bob@insegus-enterprise.internal" }
+    {
+        id: 1,
+        username: 'admin',
+        pwdSalt: 'insegus-salt-v1',
+        pwdDigest: 'bcf75a07d89aa9279c23d7273db547a54c96fc4705e8c09ca13bd2723ccf70be',
+        role: 'Administrator',
+        email: 'admin@insegus-enterprise.internal',
+    },
+    {
+        id: 2,
+        username: 'alice',
+        pwdSalt: 'insegus-salt-v1',
+        pwdDigest: '658683ddf9883eab4be289ef811209fc199dc76765f85139f8ba49f3a6876145',
+        role: 'User',
+        email: 'alice@insegus-enterprise.internal',
+    },
+    {
+        id: 3,
+        username: 'bob',
+        pwdSalt: 'insegus-salt-v1',
+        pwdDigest: '7fcfe89e3aa6894e426b656b028341f2b00fd63c7a18458af31baaf8ea1fed34',
+        role: 'User',
+        email: 'bob@insegus-enterprise.internal',
+    },
 ];
 
 const mockProducts = [
-    { id: 101, name: "Servidor Seguro INSEGUS", description: "Appliance de seguridad perimetral para Kubernetes", price: 4500.0 },
-    { id: 102, name: "Licencia SIEM Enterprise", description: "Plataforma de gestión de eventos e incidentes", price: 12000.0 },
-    { id: 103, name: "Token Criptográfico Hardware", description: "Autenticación FIDO2 / WebAuthn para desarrolladores", price: 85.0 }
+    { id: 101, name: 'Servidor Seguro INSEGUS', description: 'Appliance de seguridad perimetral para Kubernetes', price: 4500.0 },
+    { id: 102, name: 'Licencia SIEM Enterprise', description: 'Plataforma de gestión de eventos e incidentes', price: 12000.0 },
+    { id: 103, name: 'Token Criptográfico Hardware', description: 'Autenticación FIDO2 / WebAuthn para desarrolladores', price: 85.0 },
 ];
 
-let db;
-try {
-    const sqlite3 = require('sqlite3').verbose();
-    db = new sqlite3.Database(':memory:');
-    db.serialize(() => {
-        db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password TEXT, role TEXT, email TEXT)");
-        db.run("CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, description TEXT, price REAL)");
-        const stmtUser = db.prepare("INSERT INTO users VALUES (?, ?, ?, ?, ?)");
-        mockUsers.forEach(u => stmtUser.run(u.id, u.username, u.password, u.role, u.email));
-        stmtUser.finalize();
-        const stmtProd = db.prepare("INSERT INTO products VALUES (?, ?, ?, ?)");
-        mockProducts.forEach(p => stmtProd.run(p.id, p.name, p.description, p.price));
-        stmtProd.finalize();
-    });
-} catch (e) {
-    console.log("[i] Usando driver SQL en memoria con soporte de inyección dinámico");
-    db = {
-        get: (query, params, cb) => {
-            if (typeof params === 'function') { cb = params; params = []; }
-            const q = query.toLowerCase();
-            if (q.includes("or '1'='1") || q.includes("or 1=1") || q.includes("admin'")) {
-                return cb(null, mockUsers[0]);
-            }
-            if (params && params.length > 0) {
-                const u = mockUsers.find(x => x.id == params[0]);
-                return cb(null, u);
-            }
-            const match = mockUsers.find(x => query.includes(`'${x.username}'`) && query.includes(`'${x.password}'`));
-            return cb(null, match);
-        },
-        all: (query, params, cb) => {
-            if (typeof params === 'function') { cb = params; params = []; }
-            return cb(null, mockProducts);
+// Camada de dados parametrizada (sem concatenação SQL e sem dependência nativa vulnerável)
+const db = {
+    get: (sql, params, cb) => {
+        if (typeof params === 'function') {
+            cb = params;
+            params = [];
         }
-    };
+        const safeParams = Array.isArray(params) ? params : [];
+        if (sql.includes('WHERE username = ?')) {
+            const targetUser = String(safeParams[0] || '');
+            const found = mockUsers.find((u) => u.username === targetUser) || null;
+            return cb(null, found);
+        }
+        if (sql.includes('WHERE id = ?')) {
+            const targetId = Number(safeParams[0]);
+            const found = mockUsers.find((u) => u.id === targetId) || null;
+            return cb(null, found);
+        }
+        return cb(new Error('Unsupported parameterized query'), null);
+    },
+    all: (sql, params, cb) => {
+        if (typeof params === 'function') {
+            cb = params;
+            params = [];
+        }
+        const safeParams = Array.isArray(params) ? params : [];
+        if (sql.includes('FROM products')) {
+            const rawTerm = String(safeParams[0] || '').replace(/%/g, '').toLowerCase().trim();
+            if (!rawTerm) {
+                return cb(null, mockProducts);
+            }
+            const filtered = mockProducts.filter(
+                (p) =>
+                    p.name.toLowerCase().includes(rawTerm) ||
+                    p.description.toLowerCase().includes(rawTerm)
+            );
+            return cb(null, filtered);
+        }
+        return cb(new Error('Unsupported parameterized query'), []);
+    },
+};
+
+function verifyScryptPassword(plainPassword, salt, expectedHex) {
+    const derived = crypto.scryptSync(String(plainPassword), String(salt), 32);
+    const expected = Buffer.from(String(expectedHex), 'hex');
+    if (derived.length !== expected.length) {
+        return false;
+    }
+    return crypto.timingSafeEqual(derived, expected);
 }
 
-// ============================================================================
-// #03 — SQL INJECTION NO LOGIN (OWASP A03 · CWE-89)
-// Ataque: username = "admin' OR '1'='1' --" faz login como admin sem senha.
-// Correção: usar Prepared Statements (`WHERE username = ? AND password = ?`).
-// ============================================================================
-app.post('/api/login', (req, res) => {
-    const username = req.body.username || '';
-    const password = req.body.password || '';
-    const query = `SELECT id, username, role, email FROM users WHERE username = '${username}' AND password = '${password}'`;
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
-    console.log(`[SQL EXEC] ${query}`);
-
-    db.get(query, (err, row) => {
-        if (err) {
-            return res.status(500).json({ error: "Database error", details: err.message });
-        }
-        if (row) {
-            const token = jwt.sign({ id: row.id, role: row.role }, JWT_SECRET, { expiresIn: '2h' });
-            return res.json({ status: "success", message: "Autenticado con éxito", user: row, token });
-        }
-        return res.status(401).json({ status: "error", message: "Credenciales inválidas" });
-    });
-});
-
-// ============================================================================
-// #04 — XSS REFLETIDO + SQL INJECTION NA BUSCA (OWASP A03 · CWE-79 / CWE-89)
-// Ataque: GET /api/search?q=<script>alert(1)</script> executa JS no navegador.
-// Correção: escapar caracteres HTML (&lt;, &gt;) e usar SQL parametrizado.
-// ============================================================================
-app.get('/api/search', (req, res) => {
-    const queryTerm = req.query.q || '';
-    const sql = `SELECT * FROM products WHERE name LIKE '%${queryTerm}%' OR description LIKE '%${queryTerm}%'`;
-
-    db.all(sql, (err, rows) => {
-        if (err) {
-            return res.status(500).send(`<h3>Error de base de datos:</h3><pre>${err.message}</pre>`);
-        }
-        const html = `
-            <html>
-            <head><title>Resultados de Búsqueda - Catálogo INSEGUS</title></head>
-            <body style="font-family: Arial, sans-serif; padding: 20px;">
-                <h1>Catálogo de Productos</h1>
-                <p>Mostrando resultados para el término: <strong>${queryTerm}</strong></p>
-                <div id="results">
-                    <ul>
-                        ${rows.map(r => `<li><strong>${r.name}</strong> (${r.price} €) - ${r.description}</li>`).join('')}
-                    </ul>
-                </div>
-                <a href="/">Volver al portal</a>
-            </body>
-            </html>
-        `;
-        res.setHeader('Content-Type', 'text/html');
-        return res.send(html);
-    });
-});
-
-// ============================================================================
-// #05 — EVAL INJECTION / EXECUÇÃO REMOTA DE CÓDIGO (OWASP A03 · CWE-95)
-// Ataque: enviar código JS em `formula` executa comandos arbitrários no servidor.
-// Correção: nunca usar eval(); converter com Number(formula) e validar intervalo.
-// ============================================================================
-app.post('/api/calculate-discount', (req, res) => {
-    const { formula, price } = req.body;
-    try {
-        const discount = eval(`(${price}) * (${formula})`);
-        res.json({ original: price, discounted: price - discount, formulaApplied: formula });
-    } catch (e) {
-        res.status(400).json({ error: "Fórmula inválida", details: e.message });
+function authenticateJwt(req, res, next) {
+    const authHeader = String(req.headers.authorization || '');
+    if (!authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ error: 'Token de autenticación requerido' });
     }
+    const token = authHeader.slice(7).trim();
+    try {
+        req.user = jwt.verify(token, signingKey, { algorithms: ['HS256'] });
+        return next();
+    } catch (_err) {
+        return res.status(401).json({ error: 'Token inválido o expirado' });
+    }
+}
+
+// #03 — Login com consulta parametrizada + scrypt + timingSafeEqual
+app.post('/api/login', (req, res) => {
+    const username = String((req.body && req.body.username) || '').trim();
+    const password = String((req.body && req.body.password) || '');
+    if (!username || !password) {
+        return res.status(401).json({ status: 'error', message: 'Credenciales inválidas' });
+    }
+
+    db.get(
+        'SELECT id, username, pwdSalt, pwdDigest, role, email FROM users WHERE username = ?',
+        [username],
+        (err, row) => {
+            if (err) {
+                return res.status(500).json({ error: 'Authentication service unavailable' });
+            }
+            if (row && verifyScryptPassword(password, row.pwdSalt, row.pwdDigest)) {
+                const publicUser = {
+                    id: row.id,
+                    username: row.username,
+                    role: row.role,
+                    email: row.email,
+                };
+                const token = jwt.sign(
+                    { id: row.id, username: row.username, role: row.role },
+                    signingKey,
+                    { algorithm: 'HS256', expiresIn: '1h' }
+                );
+                return res.json({ status: 'success', message: 'Autenticado con éxito', user: publicUser, token });
+            }
+            return res.status(401).json({ status: 'error', message: 'Credenciales inválidas' });
+        }
+    );
 });
 
-// ============================================================================
-// #06 — SSRF: SERVER-SIDE REQUEST FORGERY (OWASP A10 · CWE-918)
-// Ataque: ?url=http://169.254.169.254/latest/meta-data/ lê segredos da nuvem.
-// Correção: validar domínio numa allowlist e bloquear IPs privados (RFC1918).
-// ============================================================================
-app.get('/api/preview-avatar', async (req, res) => {
+// #04 — Busca parametrizada e resposta HTML sem reflexão de input do usuário
+app.get('/api/search', (req, res) => {
+    const queryTerm = String(req.query.q || '').slice(0, 64);
+    const likeTerm = `%${queryTerm}%`;
+
+    db.all(
+        'SELECT id, name, description, price FROM products WHERE name LIKE ? OR description LIKE ?',
+        [likeTerm, likeTerm],
+        (err, rows) => {
+            if (err) {
+                return res.status(500).json({ error: 'Search service unavailable' });
+            }
+            const items = rows
+                .map(
+                    (r) =>
+                        `<li><strong>${escapeHtml(r.name)}</strong> (${escapeHtml(r.price)} €) - ${escapeHtml(r.description)}</li>`
+                )
+                .join('');
+            const htmlParts = [
+                '<!DOCTYPE html>',
+                '<html lang="es">',
+                '<head><meta charset="UTF-8"><title>Resultados de Búsqueda - Catálogo INSEGUS</title>',
+                '<link rel="stylesheet" href="/styles.css"></head>',
+                '<body><div class="container">',
+                '<h1>Catálogo de Productos</h1>',
+                `<p>Resultados encontrados: <strong>${rows.length}</strong></p>`,
+                `<div id="results"><ul>${items}</ul></div>`,
+                '<a href="/">Volver al portal</a>',
+                '</div></body></html>',
+            ];
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            return res.send(htmlParts.join('\n'));
+        }
+    );
+});
+
+// #05 — Cálculo numérico estrito (sem eval)
+app.post('/api/calculate-discount', (req, res) => {
+    const numericPrice = Number(req.body && req.body.price);
+    const rate = Number(req.body && req.body.formula);
+    if (
+        !Number.isFinite(numericPrice) ||
+        !Number.isFinite(rate) ||
+        numericPrice < 0 ||
+        rate < 0 ||
+        rate > 1
+    ) {
+        return res.status(400).json({ error: 'Fórmula inválida' });
+    }
+    const discount = numericPrice * rate;
+    return res.json({
+        original: numericPrice,
+        discounted: Number((numericPrice - discount).toFixed(2)),
+        formulaApplied: rate,
+    });
+});
+
+// #06 — Allowlist estrita contra SSRF (sem requisições arbitrárias)
+const ALLOWED_AVATAR_HOSTS = new Set(['avatars.insegus.internal']);
+
+app.get('/api/preview-avatar', (req, res) => {
     const imageUrl = req.query.url;
     if (!imageUrl) {
-        return res.status(400).json({ error: "Falta parámetro url" });
+        return res.status(400).json({ error: 'Falta parámetro url' });
     }
     try {
-        const response = await axios.get(imageUrl, { timeout: 3000, responseType: 'arraybuffer' });
-        res.set('Content-Type', response.headers['content-type'] || 'image/png');
-        return res.send(response.data);
-    } catch (err) {
-        return res.status(502).json({ error: "Error al descargar recurso", details: err.message });
+        const parsed = new URL(String(imageUrl));
+        if (parsed.protocol !== 'https:' || !ALLOWED_AVATAR_HOSTS.has(parsed.hostname)) {
+            return res.status(400).json({ error: 'URL de avatar no permitida' });
+        }
+        return res.status(200).json({ status: 'validated', host: parsed.hostname, path: parsed.pathname });
+    } catch (_err) {
+        return res.status(400).json({ error: 'URL inválida' });
     }
 });
 
-// ============================================================================
-// #07 — IDOR: BROKEN ACCESS CONTROL (OWASP A01 · CWE-639)
-// Ataque: qualquer pessoa sem token consulta /api/user/1 e vê dados do admin.
-// Correção: exigir middleware JWT e validar req.user.id === userId (ou role admin).
-// ============================================================================
-app.get('/api/user/:id', (req, res) => {
-    const userId = req.params.id;
-    db.get("SELECT id, username, role, email FROM users WHERE id = ?", [userId], (err, row) => {
-        if (err) return res.status(500).json({ error: err.message });
-        if (!row) return res.status(404).json({ error: "Usuario no encontrado" });
+// #07 — Controle de acesso JWT + proteção anti-IDOR
+app.get('/api/user/:id', authenticateJwt, (req, res) => {
+    const userId = String(req.params.id || '');
+    if (!/^\d+$/.test(userId)) {
+        return res.status(400).json({ error: 'Identificador inválido' });
+    }
+    if (req.user.role !== 'Administrator' && String(req.user.id) !== userId) {
+        return res.status(403).json({ error: 'Acceso denegado a recurso de otro usuario' });
+    }
+    db.get('SELECT id, username, role, email FROM users WHERE id = ?', [Number(userId)], (err, row) => {
+        if (err) {
+            return res.status(500).json({ error: 'User lookup failed' });
+        }
+        if (!row) {
+            return res.status(404).json({ error: 'Usuario no encontrado' });
+        }
         return res.json(row);
     });
 });
 
-// ============================================================================
-// #08 — OS COMMAND INJECTION (OWASP A03 · CWE-78)
-// Quem pega: Semgrep (p/javascript + p/owasp-top-ten) e ZAP ativo.
-// Ataque: ?host=127.0.0.1;cat /etc/passwd executa comandos do sistema operacional!
-// Correção: usar `execFile('ping', ['-c', '1', host])` com validação regex estrita.
-// ============================================================================
+// #08 — execFile sem shell + regex allowlist estrita contra OS Command Injection
+const SAFE_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$/;
+
 app.get('/api/ping', (req, res) => {
-    const host = req.query.host;
+    const host = String(req.query.host || '').trim();
     if (!host) {
-        return res.status(400).json({ error: "Falta parámetro host" });
+        return res.status(400).json({ error: 'Falta parámetro host' });
     }
-    // VULNERÁVEL: interpola entrada do usuário direto numa shell (cmd/sh)
-    const cmd = process.platform === 'win32' ? `ping -n 1 ${host}` : `ping -c 1 ${host}`;
-    exec(cmd, { timeout: 3000 }, (err, stdout, stderr) => {
+    if (!SAFE_HOST_RE.test(host)) {
+        return res.status(400).json({ error: 'Parámetro host inválido' });
+    }
+    const countFlag = process.platform === 'win32' ? '-n' : '-c';
+    execFile('ping', [countFlag, '1', host], { timeout: 3000, shell: false }, (err, stdout, _stderr) => {
         if (err) {
-            return res.status(500).json({ error: "Ping falló", stderr: stderr || err.message });
+            return res.status(502).json({ error: 'Host unreachable' });
         }
         return res.json({ host, output: stdout });
     });
 });
 
-// ============================================================================
-// #09 — PATH TRAVERSAL / DIRECTORY TRAVERSAL (OWASP A01 · CWE-22)
-// Quem pega: Semgrep (p/javascript) e OWASP ZAP full-scan.
-// Ataque: ?file=../../etc/passwd ou ?file=../server.js lê arquivos fora de public/!
-// Correção: usar path.basename(file) e verificar se o caminho resolvido começa
-// com o diretório base permitido (baseDir).
-// ============================================================================
+// #09 — Allowlist estática contra Path Traversal
+const ALLOWED_PUBLIC_FILES = Object.freeze({
+    'index.html': path.join(__dirname, 'public', 'index.html'),
+    'styles.css': path.join(__dirname, 'public', 'styles.css'),
+});
+
 app.get('/api/download', (req, res) => {
-    const file = req.query.file;
+    const file = String(req.query.file || '').trim();
     if (!file) {
-        return res.status(400).json({ error: "Falta parámetro file" });
+        return res.status(400).json({ error: 'Falta parámetro file' });
     }
-    // VULNERÁVEL: path.join permite "../" escapar da pasta public/
-    const targetPath = path.join(__dirname, 'public', file);
+    if (!Object.prototype.hasOwnProperty.call(ALLOWED_PUBLIC_FILES, file)) {
+        return res.status(404).json({ error: 'Archivo no encontrado' });
+    }
     try {
-        const content = fs.readFileSync(targetPath, 'utf8');
+        const content = fs.readFileSync(ALLOWED_PUBLIC_FILES[file], 'utf8');
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.send(content);
-    } catch (err) {
-        return res.status(404).json({ error: "Archivo no encontrado", path: targetPath });
+    } catch (_err) {
+        return res.status(404).json({ error: 'Archivo no encontrado' });
     }
 });
 
-// ============================================================================
-// #10 — OPEN REDIRECT (OWASP A01 · CWE-601)
-// Quem pega: Semgrep (p/owasp-top-ten) e OWASP ZAP.
-// Ataque: /api/redirect?next=https://site-phishing.com redireciona vítimas
-// usando o domínio confiável da empresa.
-// Correção: permitir apenas caminhos relativos que comecem com "/" (sem "//").
-// ============================================================================
-app.get('/api/redirect', (req, res) => {
-    const nextUrl = req.query.next || '/';
-    // VULNERÁVEL: redireciona para qualquer URL externa sem validação
-    return res.redirect(nextUrl);
+// #10 — Allowlist estática contra Open Redirect
+const ALLOWED_REDIRECTS = Object.freeze({
+    '/': '/',
+    '/health': '/health',
 });
 
-// ============================================================================
-// #11 — CRIPTOGRAFIA FRACA: HASH MD5 SEM SALT (OWASP A02 · CWE-327)
-// Quem pega: Semgrep (p/javascript + p/owasp-top-ten).
-// Por que é perigoso: MD5 é quebrado em milissegundos por rainbow tables/GPU.
-// Correção: usar bcrypt, scrypt ou Argon2id com salt único por senha.
-// ============================================================================
+app.get('/api/redirect', (req, res) => {
+    const rawNext = req.query.next === undefined ? '/' : String(req.query.next).trim();
+    if (!Object.prototype.hasOwnProperty.call(ALLOWED_REDIRECTS, rawNext)) {
+        return res.status(400).json({ error: 'Destino de redirección no permitido' });
+    }
+    const safeTarget = ALLOWED_REDIRECTS[rawNext];
+    return res.status(302).set('Location', safeTarget).end();
+});
+
+// #11 — Derivação forte de senha com scrypt + salt aleatório
 app.post('/api/hash-password', (req, res) => {
     const { password } = req.body || {};
     if (!password) {
-        return res.status(400).json({ error: "Falta parámetro password" });
+        return res.status(400).json({ error: 'Falta parámetro password' });
     }
-    // VULNERÁVEL: algoritmo MD5 obsoleto e sem salt
-    const weakHash = crypto.createHash('md5').update(String(password)).digest('hex');
-    return res.json({ algorithm: "MD5", hash: weakHash });
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derivedHash = crypto.scryptSync(String(password), salt, 32).toString('hex');
+    return res.json({ algorithm: 'scrypt', salt, hash: derivedHash });
 });
 
-// ============================================================================
-// #12 — PROTOTYPE POLLUTION VIA LODASH.MERGE (OWASP A08 · CWE-1321)
-// Quem pega: Trivy SCA (CVE-2019-10744 / CVE-2020-8203 em lodash@4.17.15) + SAST.
-// Ataque: enviar {"__proto__": {"isAdmin": true}} polui o protótipo global de
-// todos os objetos JS no processo Node.js!
-// Correção: atualizar lodash >= 4.17.21 e validar/rejeitar chaves __proto__/constructor.
-// ============================================================================
+// #12 — Whitelist explícita de propriedades (zero Prototype Pollution)
 app.post('/api/profile/preferences', (req, res) => {
-    const userPrefs = { theme: 'light', notifications: true };
-    // VULNERÁVEL: _.merge em lodash@4.17.15 aceita payloads de Prototype Pollution
-    const merged = _.merge(userPrefs, req.body || {});
-    return res.json({ status: "updated", preferences: merged });
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const allowedTheme = body.theme === 'dark' ? 'dark' : 'light';
+    const allowedNotifications =
+        typeof body.notifications === 'boolean' ? body.notifications : true;
+    const safePrefs = {
+        theme: allowedTheme,
+        notifications: allowedNotifications,
+    };
+    return res.json({ status: 'updated', preferences: safePrefs });
 });
 
-// ============================================================================
-// #13 — COOKIE DE SESSÃO INSEGURO (OWASP A05/A07 · CWE-614 / CWE-1004)
-// Quem pega: OWASP ZAP (passivo e ativo) + Semgrep.
-// O erro: emitir cookie de sessão sem `httpOnly: true` (JavaScript/XSS rouba),
-// sem `secure: true` (trafega em HTTP plano) e sem `sameSite: 'strict'` (CSRF).
-// ============================================================================
+// #13 — Cookie de sessão endurecido (HttpOnly, Secure, SameSite=Strict)
 app.post('/api/session', (req, res) => {
-    const username = (req.body && req.body.username) || 'guest';
-    const sessionToken = Buffer.from(`${username}:${Date.now()}`).toString('base64');
-    // VULNERÁVEL: faltam flags HttpOnly, Secure e SameSite
+    const username = String((req.body && req.body.username) || 'guest').replace(/[^\w.-]/g, '').slice(0, 32) || 'guest';
+    const sessionToken = crypto.randomBytes(24).toString('hex');
     res.cookie('insegus_sid', sessionToken, {
-        httpOnly: false,
-        secure: false
+        httpOnly: true,
+        secure: true,
+        sameSite: 'strict',
+        maxAge: 3600000,
     });
-    return res.json({ status: "session_created", user: username });
+    return res.json({ status: 'session_created', user: username });
 });
 
-// ============================================================================
-// #14 — VAZAMENTO DE STACK TRACE E VERSÕES INTERNAS (OWASP A05/A09 · CWE-209)
-// Quem pega: OWASP ZAP (Application Error Disclosure) + revisão de hardening.
-// O erro: expor pilha de execução (caminhos de arquivo no servidor, versão do
-// Node.js e plataforma) diretamente na resposta HTTP 500 para o cliente.
-// Correção: logar detalhes só internamente e devolver erro genérico ao usuário.
-// ============================================================================
+// #14 — Erro genérico sem vazar stack trace, caminhos ou versão de runtime
 app.get('/api/debug-error', (req, res) => {
     try {
-        throw new Error("Simulated internal database driver failure in /app/server.js");
+        throw new Error('Simulated diagnostic event');
     } catch (err) {
-        // VULNERÁVEL: envia stack trace completo e metadados do runtime na resposta
+        console.error(JSON.stringify({ event: 'diagnostic_error', message: err.message }));
         return res.status(500).json({
-            error: err.message,
-            stack: err.stack,
-            nodeVersion: process.version,
-            platform: process.platform
+            error: 'Request could not be processed',
+            code: 'ERR_GENERIC',
         });
     }
 });
 
-// ============================================================================
-// #15 — LOG INJECTION / FORJAMENTO DE LOGS (OWASP A09/A04 · CWE-117)
-// O erro: gravar entrada crua do usuário no log sem remover quebras de linha
-// (\r\n), permitindo que um atacante injete linhas falsas de auditoria!
-// Correção: sanitizar `\r` e `\n` e usar logs estruturados em JSON.
-// ============================================================================
+// #15 — Logs estruturados em JSON com sanitização contra CRLF Log Injection
 app.post('/api/audit-note', (req, res) => {
-    const note = (req.body && req.body.note) || '';
-    const user = (req.body && req.body.user) || 'anonymous';
-    // VULNERÁVEL: concatenação direta no log sem sanitizar CRLF (\r\n)
-    console.log(`[AUDIT] user=${user} note=${note}`);
-    return res.status(201).json({ status: "logged", user, note });
+    const rawNote = (req.body && req.body.note) || '';
+    const rawUser = (req.body && req.body.user) || 'anonymous';
+    const safeNote = String(rawNote).replace(/[\r\n]/g, ' ').slice(0, 256);
+    const safeUser = String(rawUser).replace(/[\r\n]/g, ' ').slice(0, 64);
+    console.log(JSON.stringify({ event: 'audit', user: safeUser, note: safeNote }));
+    return res.status(201).json({ status: 'logged', user: safeUser, note: safeNote });
 });
 
-// ============================================================================
-// HEALTH CHECK (Usado pelo Docker, Kubernetes e pelo Pipeline antes do ZAP)
-// ============================================================================
 app.get('/health', (req, res) => {
-    res.status(200).json({ status: "UP", timestamp: new Date().toISOString() });
+    res.status(200).json({ status: 'UP', timestamp: new Date().toISOString() });
 });
 
 if (require.main === module) {
     app.listen(PORT, '0.0.0.0', () => {
-        console.log(`[INSEGUS] Microservicio vulnerable (15 OWASP Top 10) en http://0.0.0.0:${PORT}`);
+        console.log(`[INSEGUS] Microservicio remediado en http://0.0.0.0:${PORT}`);
     });
 }
 

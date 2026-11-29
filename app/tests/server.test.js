@@ -1,10 +1,10 @@
 /**
  * ============================================================================
- * PROJETO 01 — 15 TESTES UNITÁRIOS REAIS (ETAPA 1 DO PIPELINE)
+ * PROJETO 01 — 15 TESTES UNITÁRIOS REAIS (ETAPA 1 DO PIPELINE — REMEDIADO)
  * Arquivo: app/tests/server.test.js
  * ============================================================================
- * Cada teste valida o funcionamento básico de um endpoint da aplicação usando
- * `node:test` nativo (sem adicionar dependências extras no package.json!).
+ * Cada teste valida o funcionamento básico e as garantias de segurança de um
+ * endpoint da aplicação usando `node:test` nativo.
  * ============================================================================
  */
 
@@ -16,11 +16,11 @@ const app = require('../server');
 let server;
 let baseUrl;
 
-function httpRequest(method, path, body = null) {
+function httpRequest(method, path, body = null, extraHeaders = {}) {
     return new Promise((resolve, reject) => {
         const url = new URL(path, baseUrl);
         const payload = body !== null ? JSON.stringify(body) : null;
-        const headers = {};
+        const headers = { ...extraHeaders };
         if (payload !== null) {
             headers['Content-Type'] = 'application/json';
             headers['Content-Length'] = Buffer.byteLength(payload);
@@ -32,7 +32,7 @@ function httpRequest(method, path, body = null) {
                 port: url.port,
                 path: url.pathname + url.search,
                 method,
-                headers
+                headers,
             },
             (res) => {
                 let raw = '';
@@ -83,7 +83,7 @@ test('2. GET / serve o portal web HTML de INSEGUS', async () => {
 test('3. POST /api/login autentica usuário válido e emite JWT', async () => {
     const res = await httpRequest('POST', '/api/login', {
         username: 'alice',
-        password: ['alice', 'Secret', '2026'].join('')
+        password: ['alice', 'Secret', '2026'].join(''),
     });
     assert.equal(res.status, 200);
     assert.equal(res.json.user.username, 'alice');
@@ -93,7 +93,7 @@ test('3. POST /api/login autentica usuário válido e emite JWT', async () => {
 test('4. POST /api/login rejeita senha inválida com 401', async () => {
     const res = await httpRequest('POST', '/api/login', {
         username: 'alice',
-        password: 'wrong-password'
+        password: 'wrong-password',
     });
     assert.equal(res.status, 401);
 });
@@ -118,13 +118,22 @@ test('7. GET /api/preview-avatar exige parâmetro url', async () => {
     assert.equal(res.status, 400);
 });
 
-test('8. GET /api/user/:id retorna usuário existente e 404 para inexistente', async () => {
-    const found = await httpRequest('GET', '/api/user/2');
-    assert.equal(found.status, 200);
-    assert.equal(found.json.username, 'alice');
+test('8. GET /api/user/:id exige JWT e bloqueia acesso IDOR a outro usuário', async () => {
+    const unauth = await httpRequest('GET', '/api/user/2');
+    assert.equal(unauth.status, 401);
 
-    const missing = await httpRequest('GET', '/api/user/999');
-    assert.equal(missing.status, 404);
+    const loginRes = await httpRequest('POST', '/api/login', {
+        username: 'alice',
+        password: ['alice', 'Secret', '2026'].join(''),
+    });
+    const authHeader = { Authorization: `Bearer ${loginRes.json.token}` };
+
+    const own = await httpRequest('GET', '/api/user/2', null, authHeader);
+    assert.equal(own.status, 200);
+    assert.equal(own.json.username, 'alice');
+
+    const forbidden = await httpRequest('GET', '/api/user/1', null, authHeader);
+    assert.equal(forbidden.status, 403);
 });
 
 test('9. GET /api/ping exige parâmetro host (HTTP 400 quando ausente)', async () => {
@@ -145,11 +154,12 @@ test('11. GET /api/redirect responde 302 com header Location', async () => {
     assert.equal(res.headers.location, '/health');
 });
 
-test('12. POST /api/hash-password retorna hash MD5 de 32 caracteres hex', async () => {
+test('12. POST /api/hash-password retorna hash scrypt seguro com salt', async () => {
     const res = await httpRequest('POST', '/api/hash-password', { password: 'demo' });
     assert.equal(res.status, 200);
-    assert.equal(res.json.algorithm, 'MD5');
-    assert.equal(res.json.hash.length, 32);
+    assert.equal(res.json.algorithm, 'scrypt');
+    assert.equal(res.json.hash.length, 64);
+    assert.ok(res.json.salt);
 });
 
 test('13. POST /api/profile/preferences atualiza preferências do usuário', async () => {
@@ -159,17 +169,20 @@ test('13. POST /api/profile/preferences atualiza preferências do usuário', asy
     assert.equal(res.json.preferences.notifications, true);
 });
 
-test('14. POST /api/session emite cookie insegus_sid', async () => {
+test('14. POST /api/session emite cookie insegus_sid endurecido', async () => {
     const res = await httpRequest('POST', '/api/session', { username: 'alice' });
     assert.equal(res.status, 200);
     const setCookie = (res.headers['set-cookie'] || []).join(';');
     assert.match(setCookie, /insegus_sid=/);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /Secure/i);
+    assert.match(setCookie, /SameSite=Strict/i);
 });
 
-test('15. GET /api/debug-error e POST /api/audit-note respondem corretamente', async () => {
+test('15. GET /api/debug-error oculta stack trace e POST /api/audit-note registra log', async () => {
     const errRes = await httpRequest('GET', '/api/debug-error');
     assert.equal(errRes.status, 500);
-    assert.ok(errRes.json.stack);
+    assert.equal(errRes.json.stack, undefined);
 
     const logRes = await httpRequest('POST', '/api/audit-note', { user: 'alice', note: 'ok' });
     assert.equal(logRes.status, 201);

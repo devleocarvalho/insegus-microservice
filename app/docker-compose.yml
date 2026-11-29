@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   insegus-app:
     build:
@@ -7,14 +5,22 @@ services:
       dockerfile: Dockerfile
     image: insegus/vulnerable-microservice:staging
     container_name: insegus-staging-app
+    user: "1000:1000"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
     ports:
       - "3000:3000"
     environment:
-      - NODE_ENV=development
+      - NODE_ENV=production
       - PORT=3000
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
       interval: 5s
       timeout: 3s
       retries: 5
